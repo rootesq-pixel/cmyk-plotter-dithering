@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cmyk-plotter-v1';
+const CACHE_NAME = 'cmyk-plotter-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -27,8 +27,16 @@ self.addEventListener('activate', (evt) => {
   self.clients.claim();
 });
 
+// Network-first: always try to get the latest files, fall back to cache when offline.
 self.addEventListener('fetch', (evt) => {
+  if (evt.request.method !== 'GET') return;
   evt.respondWith(
-    caches.match(evt.request).then((res) => res || fetch(evt.request))
+    fetch(evt.request).then((res) => {
+      if (res && res.ok && new URL(evt.request.url).origin === self.location.origin) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(evt.request, copy)).catch(() => {});
+      }
+      return res;
+    }).catch(() => caches.match(evt.request).then((res) => res || caches.match('./index.html')))
   );
 });

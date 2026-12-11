@@ -368,3 +368,79 @@ input[type="range"] { width: 100%; accent-color: var(--cmyk-cyan); height: 6px; 
         opacity: 0.8;
     }
 }
+
+/* ==========================================================================
+   Mobile bottom sheet fixes: visible handle when collapsed, sticky handle,
+   backdrop. (Only affects <= 850px layout.)
+   ========================================================================== */
+#mobile-sheet-backdrop { display: none; }
+
+@media (max-width: 850px) {
+    #sidebar {
+        --sheet-handle-h: 46px;
+        /* Collapsed: keep the drag handle visible just above the bottom nav */
+        transform: translateY(calc(100% - var(--sheet-handle-h)));
+        transition: transform 0.3s ease;
+        overscroll-behavior: contain;
+    }
+
+    #sidebar.mobile-open {
+        transform: translateY(0);
+    }
+
+    #sidebar.sheet-dragging {
+        transition: none;
+    }
+
+    .mobile-drawer-handle {
+        position: sticky;
+        top: 0;
+        z-index: 6;
+        min-height: var(--sheet-handle-h);
+        box-sizing: border-box;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    #mobile-sheet-backdrop {
+        display: block;
+        position: fixed;
+        top: 48px;
+        left: 0;
+        width: 100vw;
+        height: calc(100vh - 48px - 52px);
+        height: calc(100dvh - 48px - 52px);
+        background-color: rgba(0, 0, 0, 0.35);
+        z-index: 140;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 0.25s ease, visibility 0s linear 0.25s;
+    }
+
+    body.sheet-open #mobile-sheet-backdrop {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transition: opacity 0.25s ease, visibility 0s linear 0s;
+    }
+
+    body.fullscreen-canvas #mobile-sheet-backdrop {
+        display: none !important;
+    }
+}
+
+/* Reprocess section (straighten + custom layers) */
+.straighten-steps { grid-template-columns: repeat(3, 1fr); }
+.layer-colors-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.layer-color-row { background-color: var(--bg-dark); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 8px; }
+.layer-color-head { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; font-weight: 600; margin-bottom: 6px; }
+.layer-color-head input[type="color"] { width: 34px; height: 26px; padding: 0; border: 1px solid var(--border-color); border-radius: 4px; background: none; cursor: pointer; }
+.layer-color-name { color: var(--text-muted); font-weight: 500; }
+.layer-swatches { display: flex; flex-wrap: wrap; gap: 5px; }
+.layer-swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.25); cursor: pointer; padding: 0; }
+.layer-swatch.active { border-color: #ffffff; box-shadow: 0 0 0 2px var(--accent-blue); }
+#reprocess-status { margin-top: 8px; }
+.view-mode-selector { flex-wrap: wrap; }

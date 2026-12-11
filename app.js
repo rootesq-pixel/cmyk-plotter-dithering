@@ -43,7 +43,14 @@
         },
         customMotifStrokes: [],
         customSvgPath: 'M -0.4 -0.4 L 0.4 0.4 M 0.4 -0.4 L -0.4 0.4',
-        customMotifPoints: []
+        customMotifPoints: [],
+
+        // Straighten / rotate (degrees) and custom separation layers
+        rotationDeg: 0,
+        separation: {
+            custom: false,
+            layers: [] // [{ color: '#rrggbb', name: 'Rojo', visible: true }]
+        }
     };
 
     state.imageCtx = state.imageCanvas.getContext('2d', { willReadFrequently: true });
@@ -67,18 +74,60 @@
     // Performance Throttling / Debouncing State
     let renderScheduled = false;
     let debounceTimer = null;
+    let lastRenderDuration = 0;
+    let pointerActive = false;   // true while a finger/mouse is pressed (e.g. dragging a slider)
+    let renderPending = false;   // a render was requested while the pointer was down
 
     function scheduleSmoothRender(delay = 60) {
         if (debounceTimer) clearTimeout(debounceTimer);
+        // Never re-render while the user is dragging/pressing: keep the UI responsive.
+        if (pointerActive) {
+            renderPending = true;
+            return;
+        }
+        // If the previous render was heavy, wait a bit longer so queued taps are handled first.
+        const wait = Math.max(delay, Math.min(180, Math.round(lastRenderDuration / 2)));
         debounceTimer = setTimeout(() => {
+            debounceTimer = null;
+            if (pointerActive) {
+                renderPending = true;
+                return;
+            }
             if (!renderScheduled) {
                 renderScheduled = true;
                 requestAnimationFrame(() => {
-                    renderPreview();
-                    renderScheduled = false;
+                    // Yield once more so the browser can paint UI feedback before the heavy work.
+                    setTimeout(() => {
+                        const t0 = performance.now();
+                        try {
+                            renderPreview();
+                        } finally {
+                            lastRenderDuration = performance.now() - t0;
+                            renderScheduled = false;
+                        }
+                    }, 0);
                 });
             }
-        }, delay);
+        }, wait);
+    }
+
+    function setupPointerTracking() {
+        const down = () => { pointerActive = true; };
+        const up = () => {
+            if (!pointerActive) return;
+            pointerActive = false;
+            if (renderPending) {
+                renderPending = false;
+                scheduleSmoothRender(80);
+            }
+        };
+        window.addEventListener('pointerdown', down, true);
+        window.addEventListener('pointerup', up, true);
+        window.addEventListener('pointercancel', up, true);
+        window.addEventListener('touchstart', down, { capture: true, passive: true });
+        window.addEventListener('touchend', up, { capture: true, passive: true });
+        window.addEventListener('touchcancel', up, { capture: true, passive: true });
+        window.addEventListener('blur', up);
     }
 
     // DOM References
@@ -164,10 +213,13 @@
     // Initialize Application
     function init() {
         initDOMReferences();
+        setupPointerTracking();
         bindEvents();
         initMotifEditor();
         updatePaperDimensions();
         updateExportFilenames();
+        
+        setupReprocessControls();
         
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('./sw.js').catch(err => console.log('SW Error:', err));
@@ -176,38 +228,9 @@
 
     // Bind Event Listeners with Debounced Smooth Rendering
     function bindEvents() {
-        if (dom.mobileDrawerToggle) {
-            dom.mobileDrawerToggle.addEventListener('click', () => {
-                dom.sidebar.classList.toggle('mobile-open');
-            });
-        }
+        setupMobileSheet();
 
-        const navCmyk = document.getElementById('mobile-nav-cmyk');
-        const navMotif = document.getElementById('mobile-nav-motif');
-        const navPlotter = document.getElementById('mobile-nav-plotter');
         const navExport = document.getElementById('mobile-nav-export');
-
-        if (navCmyk) {
-            navCmyk.addEventListener('click', () => {
-                switchTab('tab-cmyk');
-                dom.sidebar.classList.add('mobile-open');
-                updateMobileNavActive(navCmyk);
-            });
-        }
-        if (navMotif) {
-            navMotif.addEventListener('click', () => {
-                switchTab('tab-motif');
-                dom.sidebar.classList.add('mobile-open');
-                updateMobileNavActive(navMotif);
-            });
-        }
-        if (navPlotter) {
-            navPlotter.addEventListener('click', () => {
-                switchTab('tab-plotter');
-                dom.sidebar.classList.add('mobile-open');
-                updateMobileNavActive(navPlotter);
-            });
-        }
         if (navExport) {
             navExport.addEventListener('click', exportAllLayersZip);
         }
@@ -389,8 +412,149 @@
 
     function toggleFullscreenCanvas() {
         document.body.classList.toggle('fullscreen-canvas');
-        if (dom.sidebar) dom.sidebar.classList.remove('mobile-open');
+        setMobileSheet(false);
         scheduleSmoothRender(20);
+    }
+
+    // ------------------------------------------------------------------
+    // Mobile bottom sheet: single source of truth for open/closed state.
+    // ------------------------------------------------------------------
+    let mobileSheetOpen = false;
+    let mobileSheetTab = 'tab-cmyk';
+    let sheetSuppressClickUntil = 0;
+
+    function isMobileLayout() {
+        return window.matchMedia('(max-width: 850px)').matches;
+    }
+
+    function setMobileSheet(open) {
+        mobileSheetOpen = !!open;
+        if (!dom.sidebar) return;
+        dom.sidebar.classList.toggle('mobile-open', mobileSheetOpen);
+        dom.sidebar.style.transform = '';
+        dom.sidebar.classList.remove('sheet-dragging');
+        if (!mobileSheetOpen) dom.sidebar.scrollTop = 0;
+        document.body.classList.toggle('sheet-open', mobileSheetOpen && isMobileLayout());
+        if (dom.mobileDrawerToggle) {
+            dom.mobileDrawerToggle.setAttribute('aria-expanded', mobileSheetOpen ? 'true' : 'false');
+        }
+        if (mobileSheetOpen && document.body.classList.contains('fullscreen-canvas')) {
+            // The sheet is hidden (display:none) in fullscreen mode: leave it so the sheet can show.
+            document.body.classList.remove('fullscreen-canvas');
+            scheduleSmoothRender(20);
+        }
+    }
+
+    function setupMobileSheet() {
+        const sidebar = dom.sidebar;
+        const handle = dom.mobileDrawerToggle;
+        if (!sidebar) return;
+
+        const navByTab = {
+            'tab-cmyk': document.getElementById('mobile-nav-cmyk'),
+            'tab-motif': document.getElementById('mobile-nav-motif'),
+            'tab-plotter': document.getElementById('mobile-nav-plotter')
+        };
+
+        function syncNavActive() {
+            if (mobileSheetOpen) updateMobileNavActive(navByTab[mobileSheetTab]);
+        }
+
+        // Handle: tap toggles
+        if (handle) {
+            handle.addEventListener('click', () => {
+                if (performance.now() < sheetSuppressClickUntil) return;
+                setMobileSheet(!mobileSheetOpen);
+            });
+            handle.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setMobileSheet(!mobileSheetOpen);
+                }
+            });
+        }
+
+        // Bottom nav tab buttons: open that tab; tapping the active one again closes.
+        Object.keys(navByTab).forEach(tabId => {
+            const btn = navByTab[tabId];
+            if (!btn) return;
+            btn.addEventListener('click', () => {
+                const wasFullscreen = document.body.classList.contains('fullscreen-canvas');
+                if (mobileSheetOpen && !wasFullscreen && mobileSheetTab === tabId) {
+                    setMobileSheet(false);
+                    return;
+                }
+                mobileSheetTab = tabId;
+                switchTab(tabId);
+                setMobileSheet(true);
+                updateMobileNavActive(btn);
+            });
+        });
+
+        // Keep track of the tab chosen from the tabs inside the sheet
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                mobileSheetTab = btn.dataset.tab;
+                syncNavActive();
+            });
+        });
+
+        // Backdrop tap closes
+        const backdrop = document.getElementById('mobile-sheet-backdrop');
+        if (backdrop) {
+            backdrop.addEventListener('click', () => setMobileSheet(false));
+        }
+
+        // Drag the handle up/down (touch or mouse)
+        if (handle) {
+            let drag = null;
+            handle.addEventListener('pointerdown', (e) => {
+                if (!isMobileLayout()) return;
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                drag = { id: e.pointerId, startY: e.clientY, lastY: e.clientY, moved: false, startOpen: mobileSheetOpen, h: sidebar.offsetHeight };
+                try { handle.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+            });
+            handle.addEventListener('pointermove', (e) => {
+                if (!drag || e.pointerId !== drag.id) return;
+                const dy = e.clientY - drag.startY;
+                drag.lastY = e.clientY;
+                if (Math.abs(dy) > 6) drag.moved = true;
+                if (!drag.moved) return;
+                sidebar.classList.add('sheet-dragging');
+                const maxShift = Math.max(0, drag.h - handle.offsetHeight);
+                let shift = drag.startOpen ? Math.max(0, dy) : Math.min(0, dy);
+                shift = Math.max(-maxShift, Math.min(maxShift, shift));
+                const base = drag.startOpen ? 0 : maxShift;
+                sidebar.style.transform = `translateY(${base + shift}px)`;
+            });
+            const finish = (e, cancelled) => {
+                if (!drag || (e && e.pointerId !== drag.id)) return;
+                const d = drag;
+                drag = null;
+                sidebar.classList.remove('sheet-dragging');
+                sidebar.style.transform = '';
+                if (!d.moved) return; // plain tap -> click handler toggles
+                sheetSuppressClickUntil = performance.now() + 400;
+                if (cancelled) { setMobileSheet(d.startOpen); return; }
+                const dy = d.lastY - d.startY;
+                if (d.startOpen) setMobileSheet(dy < 40);
+                else setMobileSheet(dy < -40);
+            };
+            handle.addEventListener('pointerup', (e) => finish(e, false));
+            handle.addEventListener('pointercancel', (e) => finish(e, true));
+            handle.addEventListener('lostpointercapture', (e) => { if (drag) finish(e, true); });
+        }
+
+        // Escape closes the sheet on mobile
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && mobileSheetOpen && isMobileLayout()) setMobileSheet(false);
+        });
+
+        // Leaving mobile layout: drop the mobile-only backdrop state
+        window.addEventListener('resize', () => {
+            if (!isMobileLayout()) document.body.classList.remove('sheet-open');
+            else document.body.classList.toggle('sheet-open', mobileSheetOpen);
+        });
     }
 
     function switchTab(tabId) {
@@ -435,6 +599,12 @@
         if (dom.filenameMagenta) dom.filenameMagenta.textContent = `CMYK_${LAYER_CONFIGS.M.filenameKey}_Grosor_${strokeStr}mm.svg`;
         if (dom.filenameCyan) dom.filenameCyan.textContent = `CMYK_${LAYER_CONFIGS.C.filenameKey}_Grosor_${strokeStr}mm.svg`;
         if (dom.filenameKey) dom.filenameKey.textContent = `CMYK_${LAYER_CONFIGS.K.filenameKey}_Grosor_${strokeStr}mm.svg`;
+        if (state.separation.custom) {
+            document.querySelectorAll('.custom-layer-export').forEach((b, i) => {
+                const span = b.querySelector('span');
+                if (span) span.textContent = getLayerFilename('L' + i, strokeStr);
+            });
+        }
     }
 
     function handleImageUpload(e) {
@@ -455,6 +625,13 @@
         reader.readAsDataURL(file);
     }
 
+    function getSourceAspect() {
+        if (state.imageCanvas && state.imageCanvas.width > 0 && state.imageCanvas.height > 0) {
+            return state.imageCanvas.height / state.imageCanvas.width;
+        }
+        return state.image.height / state.image.width;
+    }
+
     function processImageBuffer() {
         if (!state.image) return;
 
@@ -472,9 +649,31 @@
             }
         }
 
-        state.imageCanvas.width = w;
-        state.imageCanvas.height = h;
-        state.imageCtx.drawImage(state.image, 0, 0, w, h);
+        const deg = ((state.rotationDeg % 360) + 360) % 360;
+        if (deg === 0) {
+            // Unchanged original path
+            state.imageCanvas.width = w;
+            state.imageCanvas.height = h;
+            state.imageCtx.drawImage(state.image, 0, 0, w, h);
+            return;
+        }
+
+        // Straighten: rotate the photo, expand canvas so nothing is cropped, fill empty corners white
+        const rad = deg * Math.PI / 180;
+        const cosA = Math.abs(Math.cos(rad));
+        const sinA = Math.abs(Math.sin(rad));
+        const outW = Math.max(1, Math.round(w * cosA + h * sinA));
+        const outH = Math.max(1, Math.round(w * sinA + h * cosA));
+        state.imageCanvas.width = outW;
+        state.imageCanvas.height = outH;
+        const ctx = state.imageCtx;
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+        ctx.translate(outW / 2, outH / 2);
+        ctx.rotate(rad);
+        ctx.drawImage(state.image, -w / 2, -h / 2, w, h);
+        ctx.restore();
     }
 
     // Custom Motif Editor Implementation
@@ -670,6 +869,380 @@
         }
     }
 
+    // ------------------------------------------------------------------
+    // Layers: default CMYK (unchanged) or custom N-layer separation
+    // ------------------------------------------------------------------
+    const INK_PALETTE = [
+        { name: 'Amarillo', color: '#ffea00' },
+        { name: 'Magenta', color: '#ff007f' },
+        { name: 'Cian', color: '#00e5ff' },
+        { name: 'Negro', color: '#111111' },
+        { name: 'Rojo', color: '#e30613' },
+        { name: 'Verde', color: '#009640' },
+        { name: 'Azul', color: '#0050b5' },
+        { name: 'Naranja', color: '#ff7a00' },
+        { name: 'Violeta', color: '#7b2d8e' },
+        { name: 'Marrón', color: '#7a4a21' },
+        { name: 'Rosa', color: '#ff8fc6' },
+        { name: 'Gris', color: '#8a8f98' }
+    ];
+    const DEFAULT_CUSTOM_COLORS = ['#ffea00', '#ff007f', '#00e5ff', '#111111', '#e30613', '#009640', '#0050b5', '#ff7a00'];
+    const CUSTOM_ROSETTE = [
+        { x: 0.00, y: 0.50 }, { x: 0.25, y: 0.75 }, { x: 0.50, y: 0.25 }, { x: 0.33, y: 0.33 },
+        { x: 0.75, y: 0.00 }, { x: 0.00, y: 0.00 }, { x: 0.75, y: 0.75 }, { x: 0.50, y: 0.60 }
+    ];
+    const pendingLayerColors = DEFAULT_CUSTOM_COLORS.slice();
+    let pendingLayerCount = 4;
+
+    function hexToRgb(hex) {
+        let h = String(hex || '#000000').replace('#', '');
+        if (h.length === 3) h = h.split('').map(c => c + c).join('');
+        const n = parseInt(h, 16) || 0;
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+
+    function inkColorName(hex) {
+        const found = INK_PALETTE.find(p => p.color.toLowerCase() === String(hex).toLowerCase());
+        if (found) return found.name;
+        return String(hex).replace('#', '').toUpperCase();
+    }
+
+    function luminanceOf(hex) {
+        const [r, g, b] = hexToRgb(hex);
+        return 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+
+    // Print order: lightest ink first, darkest last (same idea as Y, M, C, K)
+    function orderLayersForPrinting(layers) {
+        return layers.map((l, i) => ({ l, i })).sort((a, b) => (luminanceOf(b.l.color) - luminanceOf(a.l.color)) || (a.i - b.i)).map(o => o.l);
+    }
+
+    function getActiveLayerDefs() {
+        if (!state.separation.custom) {
+            return ['Y', 'M', 'C', 'K'].map(k => Object.assign({ key: k }, LAYER_CONFIGS[k]));
+        }
+        return state.separation.layers.map((l, i) => ({
+            key: 'L' + i,
+            index: i,
+            name: 'Capa' + (i + 1) + '_' + inkColorName(l.color).normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
+            label: inkColorName(l.color),
+            color: l.color,
+            angle: (i * 180 / state.separation.layers.length + 15) % 180,
+            rosetteOffsetX: CUSTOM_ROSETTE[i % 8].x,
+            rosetteOffsetY: CUSTOM_ROSETTE[i % 8].y
+        }));
+    }
+
+    function getLayerDef(chKey) {
+        return getActiveLayerDefs().find(d => d.key === chKey) || null;
+    }
+
+    function isLayerVisible(chKey) {
+        if (!state.separation.custom) return !!state.channels[chKey];
+        const i = parseInt(String(chKey).slice(1), 10);
+        const l = state.separation.layers[i];
+        return !!l && l.visible !== false;
+    }
+
+    function getLayerFilename(chKey, strokeStr) {
+        if (!state.separation.custom) return `CMYK_${LAYER_CONFIGS[chKey].filenameKey}_Grosor_${strokeStr}mm.svg`;
+        const def = getLayerDef(chKey);
+        return `CAPAS_${def ? def.name : chKey}_Grosor_${strokeStr}mm.svg`;
+    }
+
+    // Subtractive decomposition of a pixel colour onto the chosen inks.
+    // Works in optical density space: density(pixel) ~= sum_i a_i * density(ink_i), a_i >= 0.
+    // Solved with non-negative least squares (coordinate descent), cached per 15-bit colour.
+    function createCustomIntensitySampler(imgData, layerDefs) {
+        const n = layerDefs.length;
+        const dens = (v) => -Math.log(Math.max(v, 1) / 255);
+        const D = layerDefs.map(def => hexToRgb(def.color).map(dens));
+        // darkest ink (highest average density) takes the role of K for the UCR control
+        let darkIdx = 0, darkVal = -1;
+        D.forEach((d, i) => { const m = (d[0] + d[1] + d[2]) / 3; if (m > darkVal) { darkVal = m; darkIdx = i; } });
+        const ucrFactor = state.settings.ucrFactor / 100;
+        const cache = new Map();
+
+        function solve(r, g, b) {
+            const t = [dens(r), dens(g), dens(b)];
+            const a = new Array(n).fill(0);
+            for (let it = 0; it < 60; it++) {
+                let maxDelta = 0;
+                for (let i = 0; i < n; i++) {
+                    const di = D[i];
+                    const denom = di[0] * di[0] + di[1] * di[1] + di[2] * di[2];
+                    if (denom < 1e-9) continue; // white ink: no effect
+                    let dot = 0;
+                    for (let c = 0; c < 3; c++) {
+                        let acc = 0;
+                        for (let j = 0; j < n; j++) acc += a[j] * D[j][c];
+                        dot += di[c] * (t[c] - acc);
+                    }
+                    const nv = Math.max(0, a[i] + dot / denom);
+                    maxDelta = Math.max(maxDelta, Math.abs(nv - a[i]));
+                    a[i] = nv;
+                }
+                if (maxDelta < 1e-4) break;
+            }
+            if (n > 1 && darkVal > 0.5) a[darkIdx] *= ucrFactor;
+            return a.map(v => Math.min(1, v));
+        }
+
+        return function (r, g, b, index) {
+            const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+            let v = cache.get(key);
+            if (!v) {
+                v = solve(r, g, b);
+                cache.set(key, v);
+            }
+            return v[index];
+        };
+    }
+
+    function renderLayerColorRows() {
+        const list = document.getElementById('layer-colors-list');
+        if (!list) return;
+        list.innerHTML = '';
+        for (let i = 0; i < pendingLayerCount; i++) {
+            const color = pendingLayerColors[i];
+            const row = document.createElement('div');
+            row.className = 'layer-color-row';
+            const head = document.createElement('div');
+            head.className = 'layer-color-head';
+            head.innerHTML = `<span>Capa ${i + 1}</span>`;
+            const picker = document.createElement('input');
+            picker.type = 'color';
+            picker.value = color;
+            picker.setAttribute('aria-label', `Color de la capa ${i + 1}`);
+            picker.addEventListener('input', (e) => {
+                pendingLayerColors[i] = e.target.value;
+                renderLayerColorRows();
+            });
+            const name = document.createElement('span');
+            name.className = 'layer-color-name';
+            name.textContent = inkColorName(color);
+            head.appendChild(picker);
+            head.appendChild(name);
+            row.appendChild(head);
+
+            const sw = document.createElement('div');
+            sw.className = 'layer-swatches';
+            INK_PALETTE.forEach(p => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'layer-swatch' + (p.color.toLowerCase() === color.toLowerCase() ? ' active' : '');
+                b.style.backgroundColor = p.color;
+                b.title = p.name;
+                b.setAttribute('aria-label', p.name);
+                b.addEventListener('click', () => {
+                    pendingLayerColors[i] = p.color;
+                    renderLayerColorRows();
+                });
+                sw.appendChild(b);
+            });
+            row.appendChild(sw);
+            list.appendChild(row);
+        }
+        const vc = document.getElementById('val-layer-count');
+        if (vc) vc.textContent = String(pendingLayerCount);
+    }
+
+    function rebuildLayerUI() {
+        const custom = state.separation.custom;
+        const toggles = document.querySelector('.channel-toggles');
+        const exportList = document.querySelector('.export-buttons-list');
+        const modeSel = document.querySelector('.view-mode-selector');
+
+        if (!custom) {
+            // restore original CMYK controls
+            if (toggles) toggles.querySelectorAll('label.channel-btn').forEach(el => { el.style.display = ''; });
+            if (toggles) toggles.querySelectorAll('.custom-layer-toggle').forEach(el => el.remove());
+            if (exportList) {
+                exportList.querySelectorAll('.custom-layer-export').forEach(el => el.remove());
+                ['btn-export-yellow', 'btn-export-magenta', 'btn-export-cyan', 'btn-export-key'].forEach(id => {
+                    const b = document.getElementById(id);
+                    if (b) b.style.display = '';
+                });
+            }
+            if (modeSel) {
+                modeSel.querySelectorAll('.custom-mode-btn').forEach(el => el.remove());
+                modeSel.querySelectorAll('.mode-btn:not(.custom-mode-btn)').forEach(el => { el.style.display = ''; });
+            }
+            if (String(state.settings.activeViewMode).startsWith('L')) state.settings.activeViewMode = 'composite';
+        } else {
+            const defs = getActiveLayerDefs();
+            if (toggles) {
+                toggles.querySelectorAll('label.channel-btn:not(.custom-layer-toggle)').forEach(el => { el.style.display = 'none'; });
+                toggles.querySelectorAll('.custom-layer-toggle').forEach(el => el.remove());
+                defs.forEach((def, i) => {
+                    const lab = document.createElement('label');
+                    lab.className = 'channel-btn custom-layer-toggle';
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.checked = state.separation.layers[i].visible !== false;
+                    cb.addEventListener('change', (e) => {
+                        state.separation.layers[i].visible = e.target.checked;
+                        scheduleSmoothRender(20);
+                    });
+                    const badge = document.createElement('span');
+                    badge.className = 'badge';
+                    badge.style.backgroundColor = def.color;
+                    badge.style.color = luminanceOf(def.color) > 140 ? '#000' : '#fff';
+                    badge.textContent = String(i + 1);
+                    lab.appendChild(cb);
+                    lab.appendChild(badge);
+                    lab.appendChild(document.createTextNode(` Capa ${i + 1}: ${def.label}`));
+                    toggles.appendChild(lab);
+                });
+            }
+            if (exportList) {
+                exportList.querySelectorAll('.custom-layer-export').forEach(el => el.remove());
+                const anchorBtn = document.getElementById('btn-export-composite');
+                ['btn-export-yellow', 'btn-export-magenta', 'btn-export-cyan', 'btn-export-key'].forEach(id => {
+                    const b = document.getElementById(id);
+                    if (b) b.style.display = 'none';
+                });
+                const strokeStr = state.settings.strokeWidthMm.toFixed(2);
+                defs.forEach(def => {
+                    const b = document.createElement('button');
+                    b.className = 'btn btn-export-layer custom-layer-export';
+                    b.style.borderLeft = `4px solid ${def.color}`;
+                    b.innerHTML = `⬇️ Capa ${def.index + 1}: <span>${getLayerFilename(def.key, strokeStr)}</span>`;
+                    b.addEventListener('click', () => downloadSingleLayer(def.key));
+                    exportList.insertBefore(b, anchorBtn);
+                });
+            }
+            if (modeSel) {
+                modeSel.querySelectorAll('.mode-btn:not(.custom-mode-btn)').forEach(el => { el.style.display = 'none'; });
+                modeSel.querySelectorAll('.custom-mode-btn').forEach(el => el.remove());
+                const mk = (mode, text) => {
+                    const b = document.createElement('button');
+                    b.className = 'mode-btn custom-mode-btn' + (state.settings.activeViewMode === mode ? ' active' : '');
+                    b.dataset.mode = mode;
+                    b.textContent = text;
+                    b.addEventListener('click', () => {
+                        modeSel.querySelectorAll('.mode-btn').forEach(x => x.classList.remove('active'));
+                        b.classList.add('active');
+                        state.settings.activeViewMode = mode;
+                        scheduleSmoothRender(20);
+                    });
+                    modeSel.appendChild(b);
+                };
+                mk('composite', 'Composite');
+                defs.forEach(def => mk(def.key, `Capa ${def.index + 1}: ${def.label}`));
+            }
+            if (state.settings.activeViewMode !== 'composite' && !defs.some(d => d.key === state.settings.activeViewMode)) {
+                state.settings.activeViewMode = 'composite';
+            }
+            if (modeSel && state.settings.activeViewMode === 'composite') {
+                modeSel.querySelectorAll('.custom-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === 'composite'));
+            }
+        }
+        if (!custom && modeSel) {
+            const active = state.settings.activeViewMode;
+            modeSel.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === active));
+        }
+        updateReprocessStatus();
+    }
+
+    function updateReprocessStatus() {
+        const st = document.getElementById('reprocess-status');
+        if (!st) return;
+        const rot = state.rotationDeg ? ` Giro: ${state.rotationDeg.toFixed(1)}°.` : '';
+        if (state.separation.custom) {
+            const names = getActiveLayerDefs().map(d => d.label).join(', ');
+            st.textContent = `Separación actual: ${state.separation.layers.length} capa(s) personalizada(s): ${names}.${rot}`;
+        } else {
+            st.textContent = `Separación actual: CMYK estándar (4 capas).${rot}`;
+        }
+    }
+
+    function updateStraightenLabel() {
+        const v = document.getElementById('val-straighten');
+        if (v) v.textContent = `${state.rotationDeg.toFixed(1)}°`;
+        const s = document.getElementById('input-straighten');
+        if (s) {
+            // show the fine angle (-45..45) within the current turn
+            let fine = state.rotationDeg % 90;
+            if (fine > 45) fine -= 90;
+            if (fine < -45) fine += 90;
+            s.value = String(fine);
+        }
+    }
+
+    function setRotation(deg) {
+        deg = Math.round(deg * 10) / 10;
+        while (deg > 180) deg -= 360;
+        while (deg <= -180) deg += 360;
+        state.rotationDeg = deg;
+        updateStraightenLabel();
+        if (state.image) processImageBuffer();
+        updateReprocessStatus();
+        scheduleSmoothRender(60);
+    }
+
+    function setupReprocessControls() {
+        const countInput = document.getElementById('input-layer-count');
+        if (countInput) {
+            countInput.addEventListener('input', (e) => {
+                pendingLayerCount = Math.min(8, Math.max(1, parseInt(e.target.value, 10) || 4));
+                renderLayerColorRows();
+            });
+        }
+        renderLayerColorRows();
+
+        const btnRe = document.getElementById('btn-reprocess');
+        if (btnRe) {
+            btnRe.addEventListener('click', () => {
+                if (!state.image) {
+                    alert('Por favor, carga una foto antes de reprocesar.');
+                    return;
+                }
+                const chosen = [];
+                for (let i = 0; i < pendingLayerCount; i++) chosen.push({ color: pendingLayerColors[i], visible: true });
+                state.separation.layers = orderLayersForPrinting(chosen);
+                state.separation.custom = true;
+                state.settings.activeViewMode = 'composite';
+                processImageBuffer(); // re-read the loaded photo (with straighten applied)
+                rebuildLayerUI();
+                renderPreview();
+            });
+        }
+
+        const btnBack = document.getElementById('btn-restore-cmyk');
+        if (btnBack) {
+            btnBack.addEventListener('click', () => {
+                state.separation.custom = false;
+                state.settings.activeViewMode = 'composite';
+                rebuildLayerUI();
+                scheduleSmoothRender(20);
+            });
+        }
+
+        const straight = document.getElementById('input-straighten');
+        if (straight) {
+            straight.addEventListener('input', (e) => {
+                const fine = parseFloat(e.target.value) || 0;
+                const base = Math.round((state.rotationDeg - currentFineAngle()) / 90) * 90;
+                setRotation(base + fine);
+            });
+        }
+        const left = document.getElementById('btn-rotate-left');
+        const right = document.getElementById('btn-rotate-right');
+        const reset = document.getElementById('btn-rotate-reset');
+        if (left) left.addEventListener('click', () => setRotation(state.rotationDeg - 90));
+        if (right) right.addEventListener('click', () => setRotation(state.rotationDeg + 90));
+        if (reset) reset.addEventListener('click', () => setRotation(0));
+        updateStraightenLabel();
+    }
+
+    function currentFineAngle() {
+        let fine = state.rotationDeg % 90;
+        if (fine > 45) fine -= 90;
+        if (fine < -45) fine += 90;
+        return fine;
+    }
+
     // Main Processing & Rendering Pipeline
     function renderPreview() {
         if (!state.image) return;
@@ -677,7 +1250,7 @@
         const paperW = state.paperWidthMm;
         const paperH = state.paperHeightMm;
 
-        const imgAspect = state.image.height / state.image.width;
+        const imgAspect = getSourceAspect();
         const dpr = window.devicePixelRatio || 1;
         
         const renderWidth = 700;
@@ -700,11 +1273,16 @@
         let totalPaths = 0;
         const viewMode = state.settings.activeViewMode;
 
-        ['Y', 'M', 'C', 'K'].forEach(chKey => {
-            if (!state.channels[chKey]) return;
-            if (viewMode !== 'composite' && viewMode !== LAYER_CONFIGS[chKey].name.toLowerCase() && viewMode !== chKey.toLowerCase()) {
-                if (viewMode === 'key' && chKey !== 'K') return;
-                if (viewMode !== 'composite' && viewMode !== 'key' && viewMode.toUpperCase() !== chKey) return;
+        getActiveLayerDefs().forEach(def => {
+            const chKey = def.key;
+            if (!isLayerVisible(chKey)) return;
+            if (viewMode !== 'composite') {
+                if (state.separation.custom) {
+                    if (viewMode !== chKey) return;
+                } else if (viewMode !== LAYER_CONFIGS[chKey].name.toLowerCase() && viewMode !== chKey.toLowerCase()) {
+                    if (viewMode === 'key' && chKey !== 'K') return;
+                    if (viewMode !== 'composite' && viewMode !== 'key' && viewMode.toUpperCase() !== chKey) return;
+                }
             }
 
             const layer = layers[chKey];
@@ -715,7 +1293,7 @@
                 ctx.globalCompositeOperation = 'multiply';
             }
 
-            ctx.strokeStyle = LAYER_CONFIGS[chKey].color;
+            ctx.strokeStyle = def.color;
             ctx.lineWidth = Math.max(0.8, (state.settings.strokeWidthMm / paperW) * renderWidth);
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
@@ -781,20 +1359,21 @@
 
         const sobelMap = state.settings.sobelStrength > 0 ? computeSobelMap(imgData) : null;
 
-        const layers = {
-            C: { path2D: new Path2D(), svgPaths: [], pathsCount: 0 },
-            M: { path2D: new Path2D(), svgPaths: [], pathsCount: 0 },
-            Y: { path2D: new Path2D(), svgPaths: [], pathsCount: 0 },
-            K: { path2D: new Path2D(), svgPaths: [], pathsCount: 0 }
-        };
+        const layerDefs = getActiveLayerDefs();
+        const customSep = state.separation.custom;
+        const layers = {};
+        layerDefs.forEach(def => {
+            layers[def.key] = { path2D: new Path2D(), svgPaths: [], pathsCount: 0 };
+        });
+        const customIntensities = customSep ? createCustomIntensitySampler(imgData, layerDefs) : null;
 
         const cols = Math.ceil(canvasW / gridPx);
         const rows = Math.ceil(canvasH / gridPx);
 
         for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
-                ['Y', 'M', 'C', 'K'].forEach(chKey => {
-                    const config = LAYER_CONFIGS[chKey];
+                layerDefs.forEach(config => {
+                    const chKey = config.key;
                     let cx = (c + 0.5) * gridPx;
                     let cy = (r + 0.5) * gridPx;
 
@@ -864,8 +1443,13 @@
                     let mVal = Math.max(0, 1 - gNorm - kVal);
                     let yVal = Math.max(0, 1 - bNorm - kVal);
 
-                    const cmykVals = { C: cVal, M: mVal, Y: yVal, K: kVal };
-                    let intensity = cmykVals[chKey];
+                    let intensity;
+                    if (customSep) {
+                        intensity = customIntensities(red, green, blue, config.index);
+                    } else {
+                        const cmykVals = { C: cVal, M: mVal, Y: yVal, K: kVal };
+                        intensity = cmykVals[chKey];
+                    }
 
                     // Sobel Edge Enhancement Boost
                     if (sobelMap) {
@@ -966,9 +1550,10 @@
         const paperW = state.paperWidthMm;
         const paperH = state.paperHeightMm;
         const strokeWidth = state.settings.strokeWidthMm.toFixed(2);
-        const config = LAYER_CONFIGS[chKey];
+        const config = getLayerDef(chKey);
+        if (!config) return '';
 
-        const imgAspect = state.image.height / state.image.width;
+        const imgAspect = getSourceAspect();
         const renderW = 700;
         const renderH = Math.round(renderW * imgAspect);
 
@@ -981,7 +1566,7 @@
         return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${paperW}mm" height="${paperH}mm" viewBox="0 0 ${paperW} ${paperH}">
   <!-- Generated by CMYK Pen Plotter Dithering Studio -->
-  <!-- Layer: ${config.name} (${chKey}) | Stroke Width: ${strokeWidth}mm -->
+  <!-- Layer: ${config.name} (${state.separation.custom ? config.label : chKey}) | Stroke Width: ${strokeWidth}mm -->
   <g id="layer-${config.name.toLowerCase()}" stroke="${config.color}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" fill="none">
     <path d="${pathDataString}" />
   </g>
@@ -1032,16 +1617,20 @@
         }
         
         // 3. Fallback Desktop Browser
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => {
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-        }, 300);
+        // Use a data: URL instead of a blob: URL so no object URL is created
+        // (blob: URLs trigger "loaded over an insecure connection" warnings on plain HTTP).
+        const reader = new FileReader();
+        reader.onload = () => {
+            const a = document.createElement('a');
+            a.href = reader.result;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => {
+                if (a.parentNode) document.body.removeChild(a);
+            }, 300);
+        };
+        reader.readAsDataURL(blob);
     }
 
     function downloadSingleLayer(chKey) {
@@ -1049,7 +1638,7 @@
         if (!svgContent) return;
 
         const strokeStr = state.settings.strokeWidthMm.toFixed(2);
-        const filename = `CMYK_${LAYER_CONFIGS[chKey].filenameKey}_Grosor_${strokeStr}mm.svg`;
+        const filename = getLayerFilename(chKey, strokeStr);
 
         const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
         universalSaveFile(blob, filename);
@@ -1066,9 +1655,10 @@
 
         if (window.JSZip) {
             const zip = new JSZip();
-            ['Y', 'M', 'C', 'K'].forEach(chKey => {
+            getActiveLayerDefs().forEach(def => {
+                const chKey = def.key;
                 const svgContent = generateLayerSVGString(chKey);
-                const filename = `CMYK_${LAYER_CONFIGS[chKey].filenameKey}_Grosor_${strokeStr}mm.svg`;
+                const filename = getLayerFilename(chKey, strokeStr);
                 zip.file(filename, svgContent);
             });
 
@@ -1076,10 +1666,9 @@
                 universalSaveFile(blob, zipFilename);
             });
         } else {
-            downloadSingleLayer('Y');
-            setTimeout(() => downloadSingleLayer('M'), 300);
-            setTimeout(() => downloadSingleLayer('C'), 600);
-            setTimeout(() => downloadSingleLayer('K'), 900);
+            getActiveLayerDefs().forEach((def, i) => {
+                setTimeout(() => downloadSingleLayer(def.key), i * 300);
+            });
         }
     }
 
@@ -1090,7 +1679,7 @@
         const paperH = state.paperHeightMm;
         const strokeWidth = state.settings.strokeWidthMm.toFixed(2);
         
-        const imgAspect = state.image.height / state.image.width;
+        const imgAspect = getSourceAspect();
         const renderW = 700;
         const renderH = Math.round(renderW * imgAspect);
 
@@ -1098,8 +1687,9 @@
         const layers = generateCMYKVectorLayers(imgData, renderW, renderH);
 
         let compositeGroups = '';
-        ['Y', 'M', 'C', 'K'].forEach(chKey => {
-            const config = LAYER_CONFIGS[chKey];
+        getActiveLayerDefs().forEach(def => {
+            const chKey = def.key;
+            const config = def;
             const svgPaths = layers[chKey].svgPaths;
             if (svgPaths.length > 0) {
                 const pathDataString = svgPaths.join(' ');

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>CMYK Pen Plotter Dithering Studio - Vector Halftone Generator</title>
     <meta name="description" content="Generador de Dithering CMYK vectorial con grosor de trazo constante y filtro Anti-Moiré para trazadores de pluma (Pen Plotter, AxiDraw, CNC).">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%230d1117'/%3E%3Ccircle cx='35' cy='35' r='20' fill='%2300ffff' opacity='0.8'/%3E%3Ccircle cx='65' cy='35' r='20' fill='%23ff00ff' opacity='0.8'/%3E%3Ccircle cx='50' cy='65' r='20' fill='%23ffff00' opacity='0.8'/%3E%3Ccircle cx='50' cy='50' r='12' fill='%23000000'/%3E%3C/svg%3E">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#161b26">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -47,9 +48,11 @@
         <!-- Main Layout -->
         <main id="main-content">
             <!-- Sidebar Controls (Collapsible Sheet on Mobile) -->
+            <!-- Mobile backdrop for the bottom sheet -->
+            <div id="mobile-sheet-backdrop" aria-hidden="true"></div>
             <aside id="sidebar" class="mobile-drawer">
                 <!-- Mobile Drag Handle -->
-                <div class="mobile-drawer-handle" id="mobile-drawer-toggle">
+                <div class="mobile-drawer-handle" id="mobile-drawer-toggle" role="button" tabindex="0" aria-expanded="false" aria-controls="sidebar">
                     <div class="handle-bar"></div>
                     <span class="handle-title">⚙️ Controles & Capas CMYK (Toca para desplegar)</span>
                 </div>
@@ -177,6 +180,32 @@
                                 <span class="badge black">K</span> Capa 4: Negro (45°)
                             </label>
                         </div>
+                    </div>
+
+                    <!-- Reprocess: straighten + custom layer count / colors -->
+                    <div class="panel-section reprocess-section" id="reprocess-section">
+                        <h3>🔄 Reprocesar / Volver a generar</h3>
+
+                        <div class="control-group">
+                            <label>📐 Enderezar foto: <span id="val-straighten">0.0°</span></label>
+                            <input type="range" id="input-straighten" min="-45" max="45" step="0.5" value="0">
+                        </div>
+                        <div class="btn-grid straighten-steps">
+                            <button class="btn btn-sm" id="btn-rotate-left" title="Girar 90° a la izquierda">↺ 90°</button>
+                            <button class="btn btn-sm" id="btn-rotate-right" title="Girar 90° a la derecha">↻ 90°</button>
+                            <button class="btn btn-sm" id="btn-rotate-reset" title="Quitar el giro">0°</button>
+                        </div>
+
+                        <div class="control-group margin-top">
+                            <label for="input-layer-count">Número de capas: <span id="val-layer-count">4</span></label>
+                            <input type="range" id="input-layer-count" min="1" max="8" step="1" value="4">
+                        </div>
+
+                        <div class="layer-colors-list" id="layer-colors-list"></div>
+
+                        <button class="btn btn-primary btn-block margin-top" id="btn-reprocess">🔄 Reprocesar / Volver a generar</button>
+                        <button class="btn btn-secondary btn-block margin-top" id="btn-restore-cmyk">↩️ Volver a CMYK (4 capas)</button>
+                        <p class="section-desc" id="reprocess-status">Separación actual: CMYK estándar (4 capas).</p>
                     </div>
                 </div>
 
@@ -357,6 +386,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=5"></script>
+    <script src="app.js?v=6"></script>
 </body>
 </html>
