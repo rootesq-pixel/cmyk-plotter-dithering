@@ -1258,8 +1258,9 @@
 
         dom.mainCanvas.width = renderWidth * dpr;
         dom.mainCanvas.height = renderHeight * dpr;
-        dom.mainCanvas.style.width = `${renderWidth}px`;
-        dom.mainCanvas.style.height = `${renderHeight}px`;
+        // Do not force CSS pixel size: let the canvas keep its intrinsic aspect ratio
+        // (max-width/max-height in CSS). Forcing both sizes made the preview letterbox
+        // (blank bands) when the viewport constrained only one dimension.
 
         const ctx = dom.mainCtx;
         ctx.scale(dpr, dpr);
@@ -1616,21 +1617,24 @@
             }
         }
         
-        // 3. Fallback Desktop Browser
-        // Use a data: URL instead of a blob: URL so no object URL is created
-        // (blob: URLs trigger "loaded over an insecure connection" warnings on plain HTTP).
-        const reader = new FileReader();
-        reader.onload = () => {
-            const a = document.createElement('a');
-            a.href = reader.result;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => {
-                if (a.parentNode) document.body.removeChild(a);
-            }, 300);
-        };
-        reader.readAsDataURL(blob);
+        // 3. Fallback Desktop Browser: Blob + object URL (reliable for large SVG/ZIP files;
+        // very large data: URLs can fail and leave unfinished .crdownload files).
+        triggerBlobDownload(blob, filename);
+    }
+
+    function triggerBlobDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+            if (a.parentNode) document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }, 2000);
     }
 
     function downloadSingleLayer(chKey) {

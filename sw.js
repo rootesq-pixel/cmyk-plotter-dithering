@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cmyk-plotter-v2';
+const CACHE_NAME = 'cmyk-plotter-v3';
 const ASSETS = [
   './',
   './index.html',
